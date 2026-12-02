@@ -40,7 +40,9 @@ HANDLED_REQUIREMENT_TYPES = {
     "service", "skillTypeLevel", "inputKeywordWithLevel", "distinctKeywordItemInInventory",
 }
 # Known but deliberately approximated (assumed satisfied and reported in notes)
-APPROXIMATED_REQUIREMENT_TYPES: set[str] = set()
+# "unlocked" (a used blueprint, e.g. bubble_berries_blueprint) only appears in recipes' visibilityRequirements, which
+# the engine doesn't read; the save export has no record of used blueprints and the planner worker ignores it too.
+APPROXIMATED_REQUIREMENT_TYPES: set[str] = {"unlocked"}
 HANDLED_STAT_TYPES = {
     "workEfficiency", "doubleRewards", "chestFind", "fineMaterialFind", "doubleAction", "noMaterialsConsumed",
     "qualityOutcome", "bonusExperience", "rollSpecialTable", "stepsRequired", "findCollectibles", "findBirdNests",
@@ -293,8 +295,12 @@ class Source:
 def _gear_source_cached(gd_id: int, item_id: str, quality: str) -> Source:
     gd = _GD_REGISTRY[gd_id]
     item = gd.items[item_id]
+    # item abilities (Axe of Destruction's "Down Go The Trees"): plain ids, or {ability, unlockLevel} where gear
+    # unlocks at level 0 (the planner reads Number(quality), which is 0 for quality names)
+    abilities = tuple(a if isinstance(a, str) else a["ability"] for a in item.get("abilities") or ()
+                      if isinstance(a, str) or (a and a.get("ability") and (a.get("unlockLevel") or 0) <= 0))
     return Source("gear", item_id, f"{item['name']} ({quality})", gd.item_attrs(item_id, quality),
-                  tuple(item.get("keywords") or ()), item=item)
+                  tuple(item.get("keywords") or ()), abilities, item=item)
 
 
 _GD_REGISTRY: dict[int, GameData] = {}
@@ -537,6 +543,29 @@ def special_drops(gd: GameData, attrs: list[dict]) -> list[dict]:
     return out
 
 
+def complete_actions(ctx: Context, eq: Equipped, metrics: dict) -> tuple[float, list[str]]:
+    """Active abilities that complete actions instantly ("Pecking Order": 5 foraging actions every 4,000 steps).
+    Planner worker: each usable ability adds count × stepsPerCompletion / cooldown-in-steps free completions per
+    completion (cooldown.actions counts in steps per action); requirements are the ability's plus its cooldown's."""
+    scale, used = 0.0, []
+    for aid in sorted(eq.abilities):
+        ab = ctx.gd.abilities.get(aid) or {}
+        count = sum(a.get("count") or 0 for d in ab.get("data") or [] for a in d.get("actions") or []
+                    if a.get("type") == "completeActions" and (a.get("count") or 0) > 0)
+        if not count:
+            continue
+        cd = ab.get("cooldown") or {}
+        if not all(check_requirement(r, ctx, eq) for r in (ab.get("requirements") or []) + (cd.get("requirements") or [])):
+            continue
+        cd_steps = cd.get("steps") if (cd.get("steps") or 0) > 0 else (
+            metrics["steps_per_action"] * cd["actions"] if (cd.get("actions") or 0) > 0 else None)
+        if not cd_steps:
+            continue
+        scale += count * metrics["steps_per_completion"] / cd_steps
+        used.append(ab.get("name") or aid)
+    return scale, used
+
+
 def evaluate(ctx: Context, lo: Loadout, statics: list[Source] | None = None, detail: bool = True) -> Evaluation:
     gd = ctx.gd
     ctx_sources = statics if statics is not None else static_sources(ctx)
@@ -568,6 +597,15 @@ def evaluate(ctx: Context, lo: Loadout, statics: list[Source] | None = None, det
     # Pet eggs roll once per completion and aren't modified by any attribute (wiki: "Not modifiable by any special
     # attributes"), so double action/rewards don't add egg rolls. Rescale to the per-reward-roll basis used below.
     per_completion = metrics["steps_per_reward_roll"] / metrics["steps_per_completion"]
+    # instant completions from active abilities divide every per-step figure (the planner's "step" denominator)
+    scale, used = complete_actions(ctx, eq, metrics)
+    if scale > 0:
+        f = 1 + scale
+        for k in ("steps_per_action", "steps_per_reward_roll", "steps_per_fine_roll"):
+            metrics[k] = round(metrics[k] / f, 3)
+        metrics["xp_per_step"] = {k: round(v * f, 4) for k, v in metrics["xp_per_step"].items()}
+        metrics["instant_completions_per_completion"] = round(scale, 5)
+        metrics["instant_completion_abilities"] = used
     for d in drops:
         if d["table"] == "petEgg":
             for k in ("chance_per_roll", "per_roll", "fine_per_roll"):

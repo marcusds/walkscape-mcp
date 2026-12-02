@@ -148,7 +148,7 @@ def test_find_buildings(svc):
                                           "[entry needs: 150+ Jarvonia reputation")
     assert "Polar Pruning (Barber)" in svc.location_info("Azurazera")["buildings"]
     assert svc.find_services("job board", near="Kallaheim", top=1)["locations"][0]["location"] == "Kallaheim"
-    assert svc.service_table()["heatstroke_metalworks_advanced"]["kind"] == "forge"
+    assert svc.service_table()["heatstroke_metalworks"]["kind"] == "forge"
 
 
 def _at_hunting(svc, xp):

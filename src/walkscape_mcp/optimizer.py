@@ -157,7 +157,11 @@ def build_space(
     for oi in equipable:
         item = gd.items[oi.id]
         kws = frozenset(item.get("keywords") or [])
-        could_help = any(a.get("stats") and check_all(a.get("requirements"), ctx, None) for a in gear_source(gd, oi).attrs)
+        src = gear_source(gd, oi)
+        # items whose ability completes actions instantly help without any stat (the planner keeps them too)
+        could_help = any(a.get("stats") and check_all(a.get("requirements"), ctx, None) for a in src.attrs) or any(
+            act.get("type") == "completeActions" for ab in src.abilities
+            for d in (gd.abilities.get(ab) or {}).get("data") or [] for act in d.get("actions") or [])
         st = item["gearType"]
         cand = Candidate(oi, st, kws, _banned_for(gd, kws))
         if not could_help and not (kws & useful_kw):

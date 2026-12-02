@@ -26,7 +26,7 @@ def wiki_svc(svc):
 def test_recipes_pick_the_best_service_location(wiki_svc):
     svc = wiki_svc
     out = svc.optimize_loadout("Cut a willow plank", "actions", pet="none", show_missing_upgrades=False)
-    assert out["service"] == "Sawmill of Barbantok (Basic)"  # +17% carpentry work efficiency
+    assert out["service"] == "Sawmill of Barbantok"  # +17% carpentry work efficiency
     assert any("Crafted at Sawmill of Barbantok" in n for n in out["notes"])
     plain = svc.optimize_loadout("Cut a willow plank", "actions", location="Everhaven", pet="none",
                                  show_missing_upgrades=False)

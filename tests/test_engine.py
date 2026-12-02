@@ -171,3 +171,19 @@ def test_get_item_shows_sell_value(svc):
     assert ring["common (Normal)"] == "11 coins" and "ethereal (Eternal)" in ring
     # +712 sells silver bars for 5 (fine 36, from the wiki: the game data no longer has fine values)
     assert svc.item_info("Silver bar")["sell_value"] == {"normal": "5 coins", "fine": "36 coins"}
+
+
+def test_complete_actions_abilities(gd):
+    # Pecking Order (Chicken lvl 4): 5 foraging actions every 4,000 steps -> 5 × completion / 4000 free completions
+    ctx = Context(gd, "cliff_foraging", "frostbite_mountain", {"foraging": 99, "agility": 99})
+    base = evaluate(ctx, Loadout(pet=("chicken", 3))).metrics
+    m = evaluate(ctx, Loadout(pet=("chicken", 4))).metrics
+    scale = 5 * m["steps_per_completion"] / 4000
+    assert "instant_completions_per_completion" not in base
+    assert m["instant_completion_abilities"] == ["Pecking Order"]
+    assert m["instant_completions_per_completion"] == pytest.approx(scale, abs=1e-5)
+    assert m["steps_per_action"] == pytest.approx(m["steps_per_completion"] / (1 + m["double_action"]) / (1 + scale), abs=1e-3)
+    # a gear ability (Axe of Destruction's Down Go The Trees) needs its own item equipped and a tree activity
+    ctx = Context(gd, "cut_birch_trees", None, {"woodcutting": 99})
+    axe = evaluate(ctx, Loadout({"tool_1": OwnedItem("axe_of_destruction", "common")})).metrics
+    assert axe["instant_completion_abilities"] == ["Down Go The Trees"]

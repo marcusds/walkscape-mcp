@@ -1572,8 +1572,8 @@ class Service:
         keys = ["work_efficiency", "max_work_efficiency", "work_efficiency_wasted", "steps_per_completion",
                 "min_possible_steps_per_completion", "double_action", "double_rewards", "steps_per_action",
                 "steps_per_reward_roll", "steps_per_fine_roll", "chest_find", "find_gems", "find_collectibles",
-                "xp_per_step"]
-        return {k: m[k] for k in keys}
+                "xp_per_step", "instant_completions_per_completion", "instant_completion_abilities"]
+        return {k: m[k] for k in keys if k in m}
 
     def evaluate_loadout(self, activity: str, location: str | None = None, gear_set: str | None = None,
                          pet: str | None = "current", consumable: str | None = "none") -> dict:

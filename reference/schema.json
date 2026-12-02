@@ -25,7 +25,8 @@
   "skillTypeLevel",
   "totalSkillLevel",
   "totalWealth",
-  "traveling"
+  "traveling",
+  "unlocked"
  ],
  "stat_types": [
   "bonusExperience",
@@ -132,6 +133,7 @@
    "relatedSkills",
    "requirements",
    "tables",
+   "visibilityRequirements",
    "workRequired",
    "xpRewards"
   ],
