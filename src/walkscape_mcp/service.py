@@ -2196,6 +2196,11 @@ class Service:
                 out["single_loadout"]["gear_set_export"] = f"(export failed: {e})"
         else:
             out["single_loadout"] = "No single loadout meets every leg's gear requirements; swap gear per leg."
+        charged = self._route_with_charges([(ctx, lo) for *_, lo, ctx in legs])
+        if charged:
+            out["with_full_charges"] = {"steps_swapping_gear_each_leg": charged[0], "abilities": charged[1]}
+            if best_single and (single := self._route_with_charges([(ctx, best_single[1]) for *_, ctx in legs])):
+                out["with_full_charges"]["single_loadout_steps"] = single[0]
         if blocked:
             out["legs_you_cannot_travel_yet"] = blocked
         out["notes"] = [
@@ -2204,8 +2209,40 @@ class Service:
             "Gear bonuses that depend on location (snowy, in Jarvonia...) are counted at each leg's starting location.",
             "'gear' is shown on a leg only when it changes from the previous leg.",
             "Steps are expected values: double action while travelling covers two of a route's 10 actions.",
-        ] + self._context_notes(legs[0][5])
+        ] + (["Instant travel abilities (Need To Go Fast, Torpedo Away) count at their long-run rate, as in the "
+              "planner; with_full_charges instead starts with every charge ready, spends them as soon as a leg allows "
+              "and regains one per cooldown of steps walked."] if charged else []) + self._context_notes(legs[0][5])
         return out
+
+    @staticmethod
+    def _route_with_charges(legs: list[tuple]) -> tuple[int, list[str]] | None:
+        """Route steps when instant-completion abilities start with every charge ready: each charge completes
+        `count` of a leg's 10 actions (Need To Go Fast's 10 skip a whole leg), used as soon as a leg allows it; a
+        charge comes back per cooldown of steps walked while the ability is usable. None if no leg has one."""
+        state: dict[str, list[float]] = {}  # ability -> [charges, steps towards the next]
+        total, names = 0.0, {}
+        for ctx, lo in legs:
+            m = evaluate(ctx, lo, detail=False).metrics
+            spa = m.get("steps_per_action_without_instant", m["steps_per_action"])
+            left = 10.0
+            usable = sorted(m.get("instant_completions") or [], key=lambda i: -i["count"])
+            for i in usable:
+                names[i["name"]] = None
+                st = state.setdefault(i["name"], [float(i["charges"]), 0.0])
+                use = min(int(st[0]), math.ceil(left / i["count"]))
+                st[0] -= use
+                left = max(0.0, left - use * i["count"])
+            walked = left * spa
+            total += walked
+            for i in usable:
+                st = state[i["name"]]
+                if st[0] < i["charges"]:
+                    st[1] += walked
+                    gained = int(st[1] // i["cooldown_steps"])
+                    st[0], st[1] = min(i["charges"], st[0] + gained), st[1] - gained * i["cooldown_steps"]
+                    if st[0] >= i["charges"]:
+                        st[1] = 0.0
+        return (round(total), list(names)) if names else None
 
     def _missing_upgrades(self, ctx, obj, pets, consumables, require_items, exclude, owned_score) -> dict:
         """Best-in-slot from all gear at Perfect quality, restricted to items the player can equip, vs owned."""

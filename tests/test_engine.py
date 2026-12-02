@@ -187,3 +187,25 @@ def test_complete_actions_abilities(gd):
     ctx = Context(gd, "cut_birch_trees", None, {"woodcutting": 99})
     axe = evaluate(ctx, Loadout({"tool_1": OwnedItem("axe_of_destruction", "common")})).metrics
     assert axe["instant_completion_abilities"] == ["Down Go The Trees"]
+
+
+def test_flambe_gives_fine_recipe_output(gd):
+    # Flambé (Living Flame lvl 4): 3 cooking actions every 2,500 steps, each fine with 3% -> 0.09 fine per 2,500 steps
+    ctx = Context(gd, "cook_meat", None, {"cooking": 99})
+    ev = evaluate(ctx, Loadout(pet=("living_flame", 4)))
+    assert steps_per_item(ev, "cooked_meat", fine=True) == pytest.approx(2500 / (3 * 0.03), rel=1e-3)
+    assert steps_per_item(ev, "cooked_meat") == math.inf  # recipe output isn't a drop; fine results aren't extra
+    row = next(d for d in drop_report(ev) if d["id"] == "cooked_meat")
+    assert row["steps_per_drop"] is None and row["per_1000_steps"] == 0
+
+
+def test_route_charges_skip_whole_legs(svc):
+    # Need To Go Fast: 10 travel actions (a whole leg) per charge, 5 charges, one back per 6,000 steps
+    routes = sorted(svc.gd.snap["routes"], key=lambda r: -r["distance"])[:6]
+    legs = [svc._leg_context(r["locations"][0], r) for r in routes]
+    lo = Loadout({"feet": OwnedItem("shoes_of_escape", "common")})
+    steps, names = svc._route_with_charges([(c, lo) for c in legs])
+    assert names == ["Need To Go Fast"]
+    raw = [evaluate(c, lo, detail=False).metrics["steps_per_action_without_instant"] * 10 for c in legs]
+    assert steps == round(sum(raw[5:]))  # first five legs skipped; walking the sixth regains no charge in time
+    assert svc._route_with_charges([(c, Loadout()) for c in legs]) is None

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import json
 import math
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from functools import lru_cache
 
 from .gamedata import GameData, strip_markup
@@ -543,11 +543,31 @@ def special_drops(gd: GameData, attrs: list[dict]) -> list[dict]:
     return out
 
 
-def complete_actions(ctx: Context, eq: Equipped, metrics: dict) -> tuple[float, list[str]]:
+@dataclass
+class InstantCompletion:
+    """An active ability, usable here, that completes `count` actions instantly once per cooldown (up to `charges`
+    stored). fine_chance: chance each instant completion gives fine results (Flambé's fineMaterialOutcome)."""
+
+    name: str
+    count: int
+    cooldown_steps: float
+    charges: int
+    fine_chance: float
+    per_completion: float  # count × steps per completion / cooldown steps: free completions per normal one
+
+
+def _ability_attrs(ab: dict) -> list[dict]:
+    """An ability's attributes plus those of its timed effects (planner $r)."""
+    return (ab.get("attributes") or []) + [a for d in ab.get("data") or [] for act in d.get("actions") or []
+                                           if act.get("type") == "effect" for a in act.get("attributes") or []]
+
+
+def complete_actions(ctx: Context, eq: Equipped, metrics: dict) -> list[InstantCompletion]:
     """Active abilities that complete actions instantly ("Pecking Order": 5 foraging actions every 4,000 steps).
     Planner worker: each usable ability adds count × stepsPerCompletion / cooldown-in-steps free completions per
-    completion (cooldown.actions counts in steps per action); requirements are the ability's plus its cooldown's."""
-    scale, used = 0.0, []
+    completion (cooldown.actions counts in steps per action); requirements are the ability's plus its cooldown's.
+    The fine chance sums the ability's fineMaterialOutcome stats whose requirements are met, capped at 1."""
+    out = []
     for aid in sorted(eq.abilities):
         ab = ctx.gd.abilities.get(aid) or {}
         count = sum(a.get("count") or 0 for d in ab.get("data") or [] for a in d.get("actions") or []
@@ -561,9 +581,31 @@ def complete_actions(ctx: Context, eq: Equipped, metrics: dict) -> tuple[float, 
             metrics["steps_per_action"] * cd["actions"] if (cd.get("actions") or 0) > 0 else None)
         if not cd_steps:
             continue
-        scale += count * metrics["steps_per_completion"] / cd_steps
-        used.append(ab.get("name") or aid)
-    return scale, used
+        fine = min(1.0, sum(st.get("value") or 0 for a in _ability_attrs(ab)
+                            if all(check_requirement(r, ctx, eq) for r in a.get("requirements") or [])
+                            for st in a.get("stats") or [] if st.get("type") == "fineMaterialOutcome"))
+        out.append(InstantCompletion(ab.get("name") or aid, count, cd_steps, cd.get("charges") or 1, fine,
+                                     count * metrics["steps_per_completion"] / cd_steps))
+    return out
+
+
+def instant_fine_drops(gd: GameData, activity: dict, instants: list[InstantCompletion], metrics: dict) -> list[dict]:
+    """Fine outputs from instant completions with a fine chance (Flambé on cooking recipes): each one gives the
+    recipe's output fine with that chance. The planner (fineShare) works out to the same rate per step. Rows carry
+    only fine_per_roll: the fine results replace normal output, they aren't extra items."""
+    out = []
+    per_completion = sum(i.per_completion * i.fine_chance for i in instants)
+    if per_completion <= 0:
+        return out
+    # per step: per_completion / steps_per_completion; per (scaled) reward roll: × steps_per_reward_roll
+    per_roll = per_completion / metrics["steps_per_completion"] * metrics["steps_per_reward_roll"]
+    for iid, qty in (activity.get("itemRewards") or {}).items():
+        if (gd.items.get(iid) or {}).get("canBeFine"):
+            out.append({"item": iid, "name": gd.name(iid), "table": "ability:" + "+".join(i.name for i in instants
+                                                                                        if i.fine_chance > 0),
+                        "chance_per_roll": 0.0, "qty": qty, "per_roll": 0.0, "fine_per_roll": per_roll * qty,
+                        "modifier": "fineMaterialOutcome"})
+    return out
 
 
 def evaluate(ctx: Context, lo: Loadout, statics: list[Source] | None = None, detail: bool = True) -> Evaluation:
@@ -598,14 +640,16 @@ def evaluate(ctx: Context, lo: Loadout, statics: list[Source] | None = None, det
     # attributes"), so double action/rewards don't add egg rolls. Rescale to the per-reward-roll basis used below.
     per_completion = metrics["steps_per_reward_roll"] / metrics["steps_per_completion"]
     # instant completions from active abilities divide every per-step figure (the planner's "step" denominator)
-    scale, used = complete_actions(ctx, eq, metrics)
-    if scale > 0:
+    instants = complete_actions(ctx, eq, metrics)
+    if scale := sum(i.per_completion for i in instants):
         f = 1 + scale
+        metrics["steps_per_action_without_instant"] = metrics["steps_per_action"]
         for k in ("steps_per_action", "steps_per_reward_roll", "steps_per_fine_roll"):
             metrics[k] = round(metrics[k] / f, 3)
         metrics["xp_per_step"] = {k: round(v * f, 4) for k, v in metrics["xp_per_step"].items()}
         metrics["instant_completions_per_completion"] = round(scale, 5)
-        metrics["instant_completion_abilities"] = used
+        metrics["instant_completion_abilities"] = [i.name for i in instants]
+        metrics["instant_completions"] = [asdict(i) for i in instants]  # plain dicts: metrics get JSON-cached
     for d in drops:
         if d["table"] == "petEgg":
             for k in ("chance_per_roll", "per_roll", "fine_per_roll"):
@@ -615,7 +659,7 @@ def evaluate(ctx: Context, lo: Loadout, statics: list[Source] | None = None, det
         for skill, bonus in d["xp_bonus"].items():
             extra = d["chance_per_roll"] * (1 + metrics["double_rewards"]) * bonus * (1 + stats.get("bonusExperience", 0))
             metrics["xp_per_step"][skill] = metrics["xp_per_step"].get(skill, 0) + extra / metrics["steps_per_action"]
-    special = special_drops(gd, active_attrs)
+    special = special_drops(gd, active_attrs) + instant_fine_drops(gd, ctx.activity, instants, metrics)
 
     # recipes' service requirements are assumed met (you choose where to craft)
     unmet = [r for r in ctx.activity.get("requirements") or []
@@ -651,16 +695,16 @@ def drop_report(ev: Evaluation, limit: int = 40) -> list[dict]:
         e["sources"].add(d["table"])
     out = []
     for e in agg.values():
-        if e["per_roll"] <= 0:
+        if e["per_roll"] <= 0 and e["fine_per_roll"] <= 0:
             continue
-        row = {
+        row = {  # fine-only rows (an ability's fine recipe output) have no steps_per_drop
             "item": e["name"], "id": e["item"],
-            "steps_per_drop": round(per_roll_steps / e["per_roll"], 1),
+            "steps_per_drop": round(per_roll_steps / e["per_roll"], 1) if e["per_roll"] > 0 else None,
             "per_1000_steps": round(1000 * e["per_roll"] / per_roll_steps, 4),
             "sources": sorted(e["sources"]),
         }
         if e["fine_per_roll"] > 0:
             row["steps_per_fine"] = round(per_roll_steps / e["fine_per_roll"], 1)
         out.append(row)
-    out.sort(key=lambda r: r["steps_per_drop"])
+    out.sort(key=lambda r: r["steps_per_drop"] or r["steps_per_fine"])
     return out[:limit]
