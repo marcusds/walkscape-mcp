@@ -2925,9 +2925,11 @@ class Service:
             cands.append(skillplan.Candidate(rid, r["name"], probe.required_level, xps * spa, spa, groups,
                                              (made[0], made[1] * (1 + m["double_rewards"])) if made else None))
             chosen[rid] = (ctx, lo)
+        acands, achosen, askipped = self._activity_leveling_candidates(sk, level, pet, near)
+        cands, chosen, skipped = cands + acands, {**chosen, **achosen}, skipped + askipped
         if not cands:
-            raise ValueError(f"No {sk} recipes below level {level} the character can do; for a gathering "
-                             "skill use steps_to_level.")
+            raise ValueError(f"No {sk} recipes or activities below level {level} the character can do; for a "
+                             "gathering skill use steps_to_level.")
 
         stock = {i: sum(n) for i, n in p.item_counts.items() if i not in keep_ids}
         how: dict[str, tuple[float, str] | None] = {}
@@ -2946,7 +2948,7 @@ class Service:
         for s in res.segments:
             c = s.candidate
             ctx, lo = chosen[c.id]
-            row = {"recipe": c.name, "crafts": s.crafts,
+            row = {c.kind: c.name, "actions" if c.kind == "activity" else "crafts": s.crafts,
                    "levels": f"{skill_level(s.xp_from)} -> {skill_level(s.xp_to)}",
                    "xp": round(s.xp_to - s.xp_from), "xp_per_step": round(c.xp_per_craft / c.steps_per_craft, 4),
                    "crafting_steps": round(s.crafting_steps)}
@@ -2958,8 +2960,10 @@ class Service:
                 for i, n in s.gathered.items():
                     gather_total[i] = gather_total.get(i, 0) + n
             row["steps"] = round(s.steps)
-            if ctx.service:
+            if c.kind == "recipe" and ctx.service:
                 row["craft_at"] = f"{ctx.service['name']}, {gd.locations[ctx.location_id]['name']}"
+            elif c.kind == "activity":
+                row["at"] = gd.locations[ctx.location_id]["name"] if ctx.location_id else None
             row["planner_link"] = gearset.encode_link(gd, lo, c.id)
             rows.append(row)
 
@@ -2976,12 +2980,13 @@ class Service:
             **({"kept": sorted(gd.name(i) for i in keep_ids)} if keep_ids else {}),
             "not_used": skipped[:15],
             "notes": [
-                "Greedy by level band: until the next recipe unlocks, it crafts whatever costs the fewest steps per "
-                "XP, counting gathering for materials the character doesn't own. Owned materials cost nothing, so "
-                "they're used up first where that's cheaper; pass keep for anything you want to save.",
+                "Greedy by level band: until the next recipe or activity unlocks, it does whatever costs the fewest "
+                "steps per XP, counting gathering for materials and inputs the character doesn't own. Owned "
+                "materials cost nothing, so they're used up first where that's cheaper; pass keep for anything you "
+                "want to save.",
                 "What a craft makes goes back into stock, so later rows can use it (e.g. bars smelted earlier).",
-                "XP per step uses today's level and best owned XP loadout per recipe; levels gained along the way "
-                "make later rows a little faster than shown.",
+                "XP per step uses today's level and best owned XP loadout per recipe or activity; levels gained "
+                "along the way make later rows a little faster than shown.",
                 f"Gathering is costed per item from the best farm or craft for {GATHER_BATCH}, without travel or bank "
                 "trips; plan_recipe on a row gives the trips, and optimize_loadout the full gear.",
                 *(["owned_only: nothing is gathered, so the plan stops when owned materials run out."]
@@ -2989,6 +2994,44 @@ class Service:
             ],
         })
         return out
+
+    def _activity_leveling_candidates(self, sk: str, level: int, pet: str | None, near: str | None
+                                      ) -> tuple[list[skillplan.Candidate], dict, list]:
+        """plan_skill_leveling candidates for activities whose main skill is `sk`: below the target level and
+        doable, with whatever they use up each action as material groups."""
+        gd = self.gd
+        cands, chosen, skipped = [], {}, []
+        for aid in self._matching_activities(sk, None, None, "activity"):
+            a = gd.activity_like(aid)
+            if not (a.get("xpRewardsMap") or {}).get(sk):
+                continue
+            probe = self._context(aid, None)
+            if probe.required_level >= level:
+                continue
+            if self._visibility(probe)[0] == "hidden":
+                skipped.append({"activity": a["name"], "why": "hidden until unlocked in-game"})
+                continue
+            probe.skill_levels = {**probe.skill_levels, sk: 99}
+            unmet = [self._req_text(q) for q in a.get("requirements") or []
+                     if q["type"] not in GEAR_DEPENDENT_REQS and q["type"] != "service"
+                     and not check_requirement(q, probe, None)]
+            if unmet:
+                skipped.append({"activity": a["name"], "why": "; ".join(unmet)})
+                continue
+            groups = [[(i, n) for i in ids] for _, ids, n in self._input_options(aid)]
+            if any(not g for g in groups):
+                skipped.append({"activity": a["name"], "why": "an input no known item fills"})
+                continue
+            ctx, lo, ev = self._best_loadout(aid, Objective("xp", sk), pet=pet, near=near)
+            m = ev.metrics
+            xps, spa = m["xp_per_step"].get(sk, 0), m["steps_per_action"]
+            if xps <= 0 or not math.isfinite(spa):
+                skipped.append({"activity": a["name"], "why": f"gives no {sk} XP with your gear"})
+                continue
+            cands.append(skillplan.Candidate(aid, a["name"], probe.required_level, xps * spa, spa, groups,
+                                             kind="activity"))
+            chosen[aid] = (ctx, lo)
+        return cands, chosen, skipped
 
     def inventory_fill(self, activity: str, free_slots: int, location: str | None = None,
                        inventory: dict[str, int] | None = None, gear_set: str | None = None) -> dict:

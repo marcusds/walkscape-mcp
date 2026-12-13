@@ -399,14 +399,16 @@ def steps_to_level(skill: str, level: int, activity: str | None = None, location
 def plan_skill_leveling(skill: str, level: int, near: str | None = None, pet: str | None = "auto",
                         keep: list[str] | None = None, owned_only: bool = False) -> dict:
     """Cheapest way to level a crafting skill (cooking, smithing, carpentry, tailoring, crafting, trinketry...) to
-    `level` with the character's materials, level and gear: which recipes to craft, how many, in what order.
-    Each recipe uses its best owned XP loadout. Between recipe unlocks it picks the fewest steps per XP, counting
-    crafting plus gathering whatever materials the character doesn't own (the cheaper of farming or crafting them);
-    owned materials are used first where that's cheaper, and what a craft makes can feed a later row.
+    `level` with the character's materials, level and gear: which recipes to craft or activities to do, how many, in
+    what order. Each recipe or activity uses its best owned XP loadout. Between unlocks it picks the fewest steps
+    per XP, counting the work itself plus gathering whatever materials or inputs the character doesn't own (the
+    cheaper of farming or crafting them); owned materials are used first where that's cheaper, and what a craft
+    makes can feed a later row.
     keep: items not to use up (e.g. ["Gold bar"]). owned_only: never gather, just get as far as owned materials go.
-    Each row: recipe, crafts, levels, xp, xp_per_step, uses_owned, get_first (materials to farm or craft, how,
-    steps), steps, craft_at, planner_link. Also total/crafting/gathering steps, materials_to_get, recipes not used
-    and why. Slow the first time for a character (one loadout search per recipe); cached afterwards."""
+    Each row: recipe or activity, crafts or actions, levels, xp, xp_per_step, uses_owned, get_first (materials to
+    farm or craft, how, steps), steps, craft_at or at, planner_link. Also total/crafting/gathering steps,
+    materials_to_get, recipes not used and why. Slow the first time for a character (one loadout search per recipe
+    and activity); cached afterwards."""
     return s().plan_skill_leveling(skill, level, near, pet, keep, owned_only)
 
 

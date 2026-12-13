@@ -1,12 +1,14 @@
-"""Plan the cheapest way to level a crafting skill: pure planning over recipe descriptors, no game data.
+"""Plan the cheapest way to level a crafting skill: pure planning over recipe and activity descriptors, no game data.
 
-Service.plan_skill_leveling builds the Candidates (best XP loadout per recipe, material groups, gathering cost)
-and turns the Segments into a readable plan; this module only decides what to craft, how many, and in what order.
+Service.plan_skill_leveling builds the Candidates (best XP loadout per recipe or activity, material groups,
+gathering cost) and turns the Segments into a readable plan; this module only decides what to craft or do, how
+many, and in what order.
 
-The plan is greedy per level band: between one recipe unlock and the next, it repeatedly picks the recipe with the
-fewest steps per XP, counting crafting steps plus the steps to gather any material the character doesn't own.
-Owned materials cost nothing to use, so a plan burns through them first wherever that's cheaper per XP. What a
-craft makes goes into the stock, so a later recipe can use it (bars smelted early feed smithing later).
+The plan is greedy per level band: between one recipe or activity unlock and the next, it repeatedly picks the
+recipe or activity with the fewest steps per XP, counting the work itself plus the steps to gather any material or
+input the character doesn't own. Owned materials cost nothing to use, so a plan burns through them first wherever
+that's cheaper per XP. What a craft makes goes into the stock, so a later recipe can use it (bars smelted early
+feed smithing later).
 """
 
 from __future__ import annotations
@@ -28,6 +30,7 @@ class Candidate:
     # one entry per material slot: the options that fill it, as (item id, amount used up per craft)
     groups: list[list[tuple[str, float]]] = field(default_factory=list)
     output: tuple[str, float] | None = None  # (item id, how many per craft), added to the stock
+    kind: str = "recipe"
 
     @property
     def steps_per_xp(self) -> float:
@@ -145,8 +148,8 @@ def plan(candidates: list[Candidate], xp_now: float, xp_target: float, level_of:
                 if not best or r < best[0] - 1e-12:
                     best = (r, c, need, g_steps, short)
         if best is None:
-            why = ("no recipe the character can do at level %d gives XP and has materials it owns or can get" % lvl
-                   if avail else "no recipe unlocked at level %d" % lvl)
+            why = ("no recipe or activity the character can do at level %d gives XP and has materials or inputs it "
+                   "owns or can get" % lvl if avail else "no recipe or activity unlocked at level %d" % lvl)
             return Plan(_merge(segments), xp, why)
         _, c, n, g_steps, short = best
         used, gathered = _consume(c, n, stock, short)

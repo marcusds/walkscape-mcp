@@ -82,6 +82,30 @@ def test_plan_skill_leveling_on_the_fixture_save(svc):
     assert out["total_steps"] == pytest.approx(out["crafting_steps"] + out["gathering_steps"], abs=2)
     assert out["reaches_level"] >= out["target_level"] or "stops_short" in out
     for row in out["plan"]:
-        assert row["crafts"] > 0 and row["xp_per_step"] > 0 and row["planner_link"]
+        assert row["xp_per_step"] > 0 and row["planner_link"]
+        assert (row.get("crafts") or row.get("actions")) > 0
     owned_only = svc.plan_skill_leveling("cooking", min(cur + 3, 99), owned_only=True)
     assert owned_only["gathering_steps"] == 0
+
+
+def test_activities_are_candidates_for_a_crafting_skill(svc):
+    cands, chosen, _ = svc._activity_leveling_candidates("crafting", 99, "auto", None)
+    assert cands, "crafting activities that give XP should be candidates"
+    for c in cands:
+        assert c.kind == "activity" and c.xp_per_craft > 0 and math.isfinite(c.steps_per_xp)
+        assert c.id in chosen
+
+
+def test_activities_never_make_the_plan_worse(svc, monkeypatch):
+    target = min(svc._player.skill_levels["crafting"] + 2, 99)
+    with_activities = svc.plan_skill_leveling("crafting", target)
+    monkeypatch.setattr(svc, "_activity_leveling_candidates", lambda *a, **k: ([], {}, []))
+    recipes_only = svc.plan_skill_leveling("crafting", target)
+    assert with_activities["total_steps"] <= recipes_only["total_steps"]
+    assert with_activities["reaches_level"] >= recipes_only["reaches_level"]
+    for row in with_activities["plan"]:
+        assert ("recipe" in row) != ("activity" in row)
+        if "activity" in row:
+            assert row["actions"] > 0 and "at" in row and "crafts" not in row
+        else:
+            assert row["crafts"] > 0 and "actions" not in row
